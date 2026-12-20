@@ -1,9 +1,9 @@
 {
   "name": "karakoram-trails",
-  "version": "2.0.0",
-  "description": "Trail app for Gilgit-Baltistan: 3D satellite map, open trail data, phone and Garmin recording, trail guide agent",
+  "version": "2.2.0",
+  "description": "Trail app for Gilgit-Baltistan: 3D satellite map, open trail data, phone and Garmin recording, trail guide agent (Claude or OpenAI)",
   "type": "module",
   "private": true,
   "engines": { "node": ">=18" },
-  "scripts": { "start": "node server/server.mjs", "approve": "node server/approve.mjs" }
+  "scripts": { "start": "node server/server.mjs", "approve": "node server/approve.mjs", "deploy:worker": "cd worker && npx wrangler deploy" }
 }

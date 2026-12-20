@@ -1,23 +1,25 @@
 // Karakoram Trails server — no dependencies, Node 18+.
 //   * serves the app (../app)
-//   * /api/agent          proxies the trail agent to Claude; the API key never reaches the browser
+//   * /api/agent          proxies the trail agent to Claude or OpenAI; API keys never reach the browser
 //   * /api/contributions  accepts community trail submissions into contributions/pending for review
 //
-// Run:  ANTHROPIC_API_KEY=sk-ant-... node server/server.mjs      (PORT, MODEL optional)
+// Run with Claude:  ANTHROPIC_API_KEY=sk-ant-... node server/server.mjs          (MODEL optional)
+// Run with OpenAI:  OPENAI_API_KEY=sk-...       node server/server.mjs          (OPENAI_MODEL optional)
+// OpenAI-compatible services (OpenRouter, Groq, a local Ollama…): also set OPENAI_BASE_URL.
+// If both keys are set, AGENT_PROVIDER=anthropic|openai chooses (default: anthropic).
 
 import { createServer } from 'node:http';
 import { readFile, writeFile, mkdir, stat } from 'node:fs/promises';
 import { join, normalize, extname, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
+import { pickProvider, checkAgentBody, callModel, cleanSubmission } from './providers.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const APP = join(ROOT, 'app');
 const PENDING = join(ROOT, 'contributions', 'pending');
 const PORT = +process.env.PORT || 8080;
-const KEY = process.env.ANTHROPIC_API_KEY || '';
-const MODEL = process.env.MODEL || 'claude-sonnet-5-5';
-const GB = [72.4, 34.5, 77.9, 37.1];
+const AI = pickProvider(process.env);
 
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.json': 'application/json', '.geojson': 'application/geo+json', '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml', '.png': 'image/png', '.txt': 'text/plain' };
@@ -38,36 +40,23 @@ async function body(req, max) {
 }
 
 async function agent(req, res, ip) {
-  if (req.method === 'GET') return json(res, 200, { ok: !!KEY, model: KEY ? MODEL : null });
-  if (!KEY) return json(res, 503, { error: 'Agent not configured' });
+  if (req.method === 'GET') return json(res, 200, { ok: !!AI.provider, model: AI.provider ? AI.model : null, provider: AI.provider });
+  if (!AI.provider) return json(res, 503, { error: 'Agent not configured' });
   if (limited(ip, 'a', 40, 10 * 60e3)) return json(res, 429, { error: 'Too many requests, try again in a few minutes' });
   const b = await body(req, 400e3);
-  if (!Array.isArray(b.messages) || b.messages.length > 40 || typeof b.system !== 'string' || b.system.length > 8000) return json(res, 400, { error: 'Bad request' });
-  const r = await fetch('https://api.anthropic.com/v1/messages', {
-    method: 'POST',
-    headers: { 'x-api-key': KEY, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
-    body: JSON.stringify({ model: MODEL, max_tokens: 1500, system: b.system, messages: b.messages, tools: (b.tools || []).slice(0, 10) }),
-  });
-  const out = await r.text();
-  res.writeHead(r.status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(out);
+  const bad = checkAgentBody(b); if (bad) return json(res, 400, { error: bad });
+  const r = await callModel(AI, b);
+  if (r.status !== 200) console.error('Model error', r.status, r.body.error);
+  json(res, r.status, r.body);
 }
 
-const inGB = c => Array.isArray(c) && c[0] >= GB[0] && c[0] <= GB[2] && c[1] >= GB[1] && c[1] <= GB[3];
 async function contributions(req, res, ip) {
   if (req.method === 'GET') return json(res, 200, { ok: true });
   if (limited(ip, 'c', 20, 60 * 60e3)) return json(res, 429, { error: 'Too many submissions' });
-  const f = await body(req, 3e6);
-  const g = f?.geometry, parts = g?.type === 'LineString' ? [g.coordinates] : g?.type === 'MultiLineString' ? g.coordinates : null;
-  if (f?.type !== 'Feature' || !parts?.length || !parts.every(p => Array.isArray(p) && p.length > 1 && p.every(c => Array.isArray(c) && c.every(Number.isFinite))))
-    return json(res, 400, { error: 'Expected a GeoJSON line Feature' });
-  if (!inGB(parts[0][0])) return json(res, 400, { error: 'Trail must start inside Gilgit-Baltistan' });
-  const p = f.properties || {};
-  const clean = { type: 'Feature', geometry: g, properties: {
-    name: String(p.name || 'Unnamed').slice(0, 120), grade: Math.min(5, Math.max(1, +p.grade || 2)), notes: String(p.notes || '').slice(0, 2000),
-    origin: String(p.origin || '').slice(0, 20), stats: p.stats && typeof p.stats === 'object' ? p.stats : undefined,
-    waypoints: Array.isArray(p.waypoints) ? p.waypoints.slice(0, 200) : undefined, submitted: new Date().toISOString(), status: 'pending' } };
+  const c = cleanSubmission(await body(req, 3e6));
+  if (c.error) return json(res, 400, { error: c.error });
   await mkdir(PENDING, { recursive: true });
-  await writeFile(join(PENDING, `${Date.now()}-${randomBytes(4).toString('hex')}.geojson`), JSON.stringify(clean));
+  await writeFile(join(PENDING, `${Date.now()}-${randomBytes(4).toString('hex')}.geojson`), JSON.stringify(c.feature));
   json(res, 201, { ok: true });
 }
 
@@ -92,4 +81,4 @@ createServer(async (req, res) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); return res.end(); }
     await serveStatic(req, res);
   } catch (e) { json(res, e.code === 413 ? 413 : 500, { error: e.code === 413 ? 'Too large' : 'Server error' }); if (e.code !== 413) console.error(e); }
-}).listen(PORT, () => console.log(`Karakoram Trails on http://localhost:${PORT}  (agent: ${KEY ? MODEL : 'offline guide only — set ANTHROPIC_API_KEY'})`));
+}).listen(PORT, () => console.log(`Karakoram Trails on http://localhost:${PORT}  (agent: ${AI.provider ? AI.provider + ' / ' + AI.model : 'offline guide only — set ANTHROPIC_API_KEY or OPENAI_API_KEY'})`));

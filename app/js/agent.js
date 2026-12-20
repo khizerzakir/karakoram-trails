@@ -1,4 +1,4 @@
-// Trail agent. With the server proxy (server/server.mjs + an Anthropic API key) Claude answers
+// Trail agent. With the server proxy (server/server.mjs + an Anthropic or OpenAI API key) the AI answers
 // using tools that run here in the browser. Without it, the offline guide answers from the
 // same matcher, so the app is always useful on the trail.
 
@@ -13,7 +13,7 @@ export async function agentStatus() {
   try {
     const r = await fetch(AGENT.endpoint, { method: 'GET', cache: 'no-store' });
     const j = r.ok ? await r.json() : null;
-    online = j?.ok ? { model: j.model } : false;
+    online = j?.ok ? { model: j.model, provider: j.provider || 'anthropic', label: j.provider === 'openai' ? 'OpenAI' : 'Claude' } : false;
   } catch { online = false; }
   return online;
 }
@@ -119,7 +119,7 @@ export class TrailAgent {
       this.history.push({ role: 'assistant', content: msg.content });
       const uses = msg.content.filter(b => b.type === 'tool_use');
       const said = msg.content.filter(b => b.type === 'text').map(b => b.text).join('\n').trim();
-      if (!uses.length || msg.stop_reason !== 'tool_use') return { text: said, ids: shown, mode: 'claude', model: msg.model };
+      if (!uses.length || msg.stop_reason !== 'tool_use') return { text: said, ids: shown, mode: 'ai', label: online?.label || 'AI', model: msg.model };
       if (said) onUpdate?.(said);
       const results = [];
       for (const u of uses) {
@@ -134,7 +134,7 @@ export class TrailAgent {
       }
       this.history.push({ role: 'user', content: results });
     }
-    return { text: 'I ran out of steps while checking — please ask again more specifically.', ids: shown, mode: 'claude' };
+    return { text: 'I ran out of steps while checking — please ask again more specifically.', ids: shown, mode: 'ai', label: online?.label || 'AI' };
   }
 
   async runTool(name, a, ctx) {

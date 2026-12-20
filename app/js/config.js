@@ -1,6 +1,11 @@
 // Karakoram Trails — central configuration.
 // Edit this file to change the region, basemaps, data sources or the agent endpoint.
 
+// Where the API lives (AI agent + community submissions).
+//   ''  → the same server as the app (node server/server.mjs)
+//   GitHub Pages → your Cloudflare Worker, e.g. 'https://karakoram-trails-api.YOUR-NAME.workers.dev'
+export const API_BASE = '';
+
 export const REGION = {
   name: 'Gilgit-Baltistan',
   // Search/bounding box used for live queries (W, S, E, N). Overpass queries are also
@@ -91,9 +96,9 @@ export const SOURCES = [
 // Agent: the app first tries this endpoint (served by server/server.mjs, which holds the
 // API key). If it is unreachable the built-in offline trail guide answers instead.
 export const AGENT = {
-  endpoint: '/api/agent',
+  endpoint: API_BASE + '/api/agent',
   maxTurns: 6,
 };
 
 // Community submissions endpoint (server/server.mjs). Hidden if unreachable.
-export const CONTRIBUTE_ENDPOINT = '/api/contributions';
+export const CONTRIBUTE_ENDPOINT = API_BASE + '/api/contributions';

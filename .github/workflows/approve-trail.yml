@@ -1,0 +1,36 @@
+# When a maintainer adds the label "approved-trail" to a trail-submission issue, the trail is
+# added to app/data/community.geojson, committed, the site is redeployed and the issue is closed.
+name: Publish approved community trail
+on:
+  issues:
+    types: [labeled]
+permissions:
+  contents: write
+  issues: write
+  actions: write
+jobs:
+  publish:
+    if: github.event.label.name == 'approved-trail' && contains(github.event.issue.labels.*.name, 'trail-submission')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Add trail to community layer
+        run: node .github/scripts/add-community-trail.mjs "$GITHUB_EVENT_PATH"
+      - name: Commit
+        env:
+          TITLE: ${{ github.event.issue.title }}
+          NUM: ${{ github.event.issue.number }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/data/community.geojson
+          git diff --cached --quiet && exit 0
+          git commit -m "Community trail: $TITLE (#$NUM)"
+          git push
+      - name: Redeploy site and close issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUM: ${{ github.event.issue.number }}
+        run: |
+          gh workflow run pages.yml --ref main
+          gh issue close "$NUM" --comment "Published to the community layer. Thank you!"

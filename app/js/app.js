@@ -121,7 +121,7 @@ async function boot() {
   invalidate(); drawCatalogue(); drawMine(); renderList(); renderMine();
   await loadEnabledSources();
   if (await rec.restore()) { switchTab('record'); toast('Unfinished recording found — resume or finish it.'); }
-  agentStatus().then(s => { $('agentStatus').textContent = s ? `Guide: Claude (${s.model}) with live trail tools.` : 'Guide: offline trail matcher (works without signal). Run the included server with an API key for the Claude agent.'; });
+  agentStatus().then(s => { $('agentStatus').textContent = s ? `Guide: ${s.label} (${s.model}) with live trail tools.` : 'Guide: offline trail matcher (works without signal). Run the included server with an Anthropic or OpenAI API key for the AI agent.'; });
   fetch(CONTRIBUTE_ENDPOINT, { cache: 'no-store' }).then(r => r.ok && r.json()).then(j => { S.canContribute = !!j?.ok; renderMine(); }).catch(() => {});
 }
 
@@ -440,7 +440,7 @@ $('askForm').onsubmit = async e => {
   try {
     const r = await agent.ask(q, s => { wait.textContent = s; });
     wait.remove();
-    addMsg('bot', r.text || '(no answer)', r.ids, r.mode === 'claude' ? 'Claude · check conditions locally' : 'Offline guide · figures approximate');
+    addMsg('bot', r.text || '(no answer)', r.ids, r.mode === 'ai' ? `${r.label} · check conditions locally` : 'Offline guide · figures approximate');
     if (r.ids?.length) {
       const pts = r.ids.map(findTrail).filter(Boolean).map(t => t.trailhead), bb = bboxOf(pts);
       if (pts.length > 1) map.fitBounds([[bb[0], bb[1]], [bb[2], bb[3]]], { padding: panelPad(), maxZoom: 12, pitch: 50 });
@@ -558,7 +558,7 @@ function renderMine() {
     const li = document.createElement('li');
     li.innerHTML = `<span class="bar" style="background:${GRADE_COL[p.grade || 0]}"></span><b>${esc(p.name)}</b>
       <span class="meta">${esc([fmtKm(st.km ?? lineParts(f.geometry).reduce((s, c) => s + lineKm(c), 0)), st.gain != null ? `↑${st.gain} m` : '', st.max ? `max ${st.max} m` : '', { phone: 'Phone GPS', garmin: 'Garmin', import: 'Imported', drawn: 'Planned route' }[p.origin] || '', new Date(p.created).toLocaleDateString()].filter(Boolean).join(' · '))}</span>
-      <span class="acts"><button data-a="garmin">To Garmin</button><button data-a="share">Share GPX</button><button data-a="geojson">GeoJSON</button>${S.canContribute ? '<button data-a="submit">Submit to community</button>' : ''}<button data-a="hide">${p.hidden ? 'Show' : 'Hide'}</button><button data-a="del">Delete</button></span>`;
+      <span class="acts"><button data-a="garmin">To Garmin</button><button data-a="share">Share GPX</button><button data-a="geojson">GeoJSON</button>${S.canContribute ? '<button data-a="submit" title="Shares this track publicly for review">Submit publicly</button>' : ''}<button data-a="hide">${p.hidden ? 'Show' : 'Hide'}</button><button data-a="del">Delete</button></span>`;
     li.onclick = async e => {
       const a = e.target.dataset?.a;
       if (!a) return openTrail(String(f.id));
@@ -602,7 +602,7 @@ async function submitCommunity(f) {
     const body = { type: 'Feature', geometry: f.geometry, properties: { name: p.name, grade: p.grade, notes: p.notes, waypoints: p.waypoints, stats: p.stats, origin: p.origin } };
     const r = await fetch(CONTRIBUTE_ENDPOINT, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     if (!r.ok) throw Error('HTTP ' + r.status);
-    toast('Submitted for review. Thank you!');
+    toast('Submitted for public review. It appears on the map once approved. Thank you!', 6000);
   } catch (e) { toast('Submission failed: ' + e.message); }
 }
 
