@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Karakoram Trails</title>
+<meta name="description" content="Trail app for Gilgit-Baltistan: 3D satellite map, open trail data from OpenStreetMap, Wikidata and Wikipedia, phone and Garmin trail recording, and a trail guide that matches routes to your time, location, fitness and experience.">
+<meta name="theme-color" content="#0f1d26">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Semi+Condensed:wght@600;700&display=swap">
+<link rel="stylesheet" href="vendor/maplibre-gl.css">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<div id="app">
+  <div id="map" aria-label="3D map of Gilgit-Baltistan"></div>
+
+  <!-- Map controls -->
+  <div class="mapbar top">
+    <button id="loadView" class="pill">Load trails in this view</button>
+  </div>
+  <div class="mapbar right" role="toolbar" aria-label="Map controls">
+    <select id="basemap" aria-label="Basemap"></select>
+    <button id="toggle3d" class="icon" aria-pressed="true" title="3D terrain">3D</button>
+    <label class="exag" title="Terrain exaggeration">Relief <input id="exag" type="range" min="1" max="2.5" step="0.1" value="1.3"></label>
+    <button id="locate" class="icon" title="Show my location" aria-pressed="false"><svg viewBox="0 0 24 24" width="22" height="22"><circle cx="12" cy="12" r="4" fill="currentColor"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></button>
+  </div>
+  <div id="drawbar" class="mapbar bottom" hidden>
+    <span id="drawInfo">Tap the map to add points</span>
+    <button id="drawUndo">Undo</button><button id="drawCancel">Cancel</button><button id="drawDone" class="primary">Finish</button>
+  </div>
+
+  <!-- Panel / bottom sheet -->
+  <aside id="panel" data-size="mid">
+    <button id="handle" aria-label="Resize panel"><span></span></button>
+    <header class="brand">
+      <svg viewBox="0 0 64 40" width="44" height="28" aria-hidden="true"><path d="M2 38 20 10l8 11 9-17 25 34z" fill="#f2a541"/><path d="m20 10 4 6-3 2 4 3 3-0M37 4l5 9-3 1 4 4" fill="none" stroke="#0f1d26" stroke-width="2"/></svg>
+      <div><h1>Karakoram Trails</h1><p>Gilgit-Baltistan · open trail map</p></div>
+    </header>
+    <nav class="tabs" role="tablist">
+      <button role="tab" data-tab="explore" aria-selected="true">Explore</button>
+      <button role="tab" data-tab="ask">Ask</button>
+      <button role="tab" data-tab="record">Record</button>
+      <button role="tab" data-tab="mine">My trails</button>
+      <button role="tab" data-tab="data">Data</button>
+    </nav>
+
+    <section class="tab" id="tab-explore">
+      <div id="exploreList">
+        <input id="search" type="search" placeholder="Search trails, valleys, lakes…" autocomplete="off">
+        <div class="row">
+          <select id="area" aria-label="Jump to area"><option value="">Jump to an area…</option></select>
+        </div>
+        <div class="chips" id="filters">
+          <button data-f="g1">Easy</button><button data-f="g2">Moderate</button><button data-f="g3">Strenuous</button><button data-f="g4">Demanding+</button><button data-f="season" aria-pressed="false">In season now</button>
+        </div>
+        <p class="muted small" id="listInfo"></p>
+        <ol id="trailList" class="cards"></ol>
+      </div>
+      <div id="detail" hidden></div>
+    </section>
+
+    <section class="tab" id="tab-ask" hidden>
+      <details id="profileBox" open>
+        <summary>Your trip <span id="profileSummary" class="muted"></span></summary>
+        <div class="field"><span>Time available</span><div class="chips" id="pTime"></div></div>
+        <div class="field"><span>Fitness</span><div class="chips" id="pFit"></div></div>
+        <div class="field"><span>Trail experience</span><div class="chips" id="pExp"></div></div>
+        <div class="field"><span>Starting from</span>
+          <div class="row"><select id="pPlace" aria-label="Starting place"><option value="">Choose a town…</option></select><button id="pGps">Use GPS</button><button id="pPick">Pick on map</button></div>
+          <small id="pLoc" class="muted"></small>
+        </div>
+      </details>
+      <div id="chat" aria-live="polite"></div>
+      <div class="chips suggest" id="suggest"></div>
+      <form id="askForm" class="ask"><input id="askInput" placeholder="Ask about trails…" autocomplete="off"><button class="primary">Ask</button></form>
+      <small id="agentStatus" class="muted"></small>
+    </section>
+
+    <section class="tab" id="tab-record" hidden>
+      <div class="recstats">
+        <div><b id="rDist">0.00</b><span>km</span></div>
+        <div><b id="rTime">0:00:00</b><span>moving</span></div>
+        <div><b id="rAlt">–</b><span>GPS alt m</span></div>
+        <div><b id="rAcc">–</b><span>accuracy m</span></div>
+      </div>
+      <div class="row big">
+        <button id="recStart" class="primary">Start recording</button>
+        <button id="recPause" hidden>Pause</button>
+        <button id="recStop" hidden>Finish</button>
+      </div>
+      <div id="wpts" class="chips" hidden>
+        <button data-w="Water">Water</button><button data-w="Camp">Camp</button><button data-w="Hazard">Hazard</button><button data-w="Viewpoint">Viewpoint</button><button data-w="Junction">Junction</button><button data-w="Note">Note</button>
+        <input id="recNote" placeholder="Optional note for the next waypoint (e.g. bridge washed out)">
+      </div>
+      <p id="recMsg" class="muted small">Keep this screen open while recording: browsers pause GPS when the phone locks. For long treks, record on your Garmin and import the file below.</p>
+      <form id="saveForm" hidden class="card">
+        <h3>Save this trail</h3>
+        <label>Name <input id="sName" required></label>
+        <label>Difficulty
+          <select id="sGrade"><option value="1">1 · Easy walk</option><option value="2" selected>2 · Moderate hike</option><option value="3">3 · Strenuous trek</option><option value="4">4 · Demanding, glacier or high pass</option><option value="5">5 · Expedition, roped</option></select></label>
+        <label>Notes (conditions, water, camps, hazards)<textarea id="sNotes" rows="3"></textarea></label>
+        <div class="row"><button class="primary">Save to My trails</button><button type="button" id="sDiscard">Discard</button></div>
+      </form>
+      <h2>Garmin</h2>
+      <div class="card">
+        <label class="file">Import from Garmin (.fit, .gpx, .kml, .tcx, Connect “Export original” .zip)
+          <input id="garminFile" type="file" accept=".fit,.gpx,.kml,.kmz,.tcx,.zip,.geojson,.json" multiple></label>
+        <small class="muted">Watch or Edge: connect by USB and pick a file from <code>GARMIN/Activity</code>. Garmin Connect: open the activity → ⚙ → Export Original. inReach / Explore: export the track as GPX or KML.</small>
+      </div>
+      <h2>Plan a route</h2>
+      <div class="card"><p class="small">Draw a planned route on the 3D map, check its profile, then send it to your Garmin as a course.</p><button id="drawStart">Draw a route on the map</button></div>
+    </section>
+
+    <section class="tab" id="tab-mine" hidden>
+      <div class="row"><button id="exportAll">Export all (GeoJSON)</button><label class="file btn">Import files<input id="importFile" type="file" accept=".fit,.gpx,.kml,.tcx,.zip,.geojson,.json" multiple></label></div>
+      <p class="muted small">Your trails stay on this device until you export or submit them.</p>
+      <ol id="mineList" class="cards"></ol>
+    </section>
+
+    <section class="tab" id="tab-data" hidden>
+      <h2>Data sources</h2>
+      <ul id="sourceList" class="sources"></ul>
+      <button id="loadView2">Load OpenStreetMap trails in the current view</button>
+      <p id="dataStatus" class="muted small" role="status"></p>
+      <h2>Add a data source</h2>
+      <form id="srcForm" class="card">
+        <label>Name <input id="srcName" required placeholder="e.g. Hunza guides' routes"></label>
+        <label>GeoJSON URL (https, CORS-enabled) <input id="srcUrl" type="url" required placeholder="https://…/trails.geojson"></label>
+        <label>Licence <input id="srcLic" placeholder="e.g. CC BY 4.0"></label>
+        <button class="primary">Add source</button>
+        <small class="muted">Lines become trails, points become places. Features outside Gilgit-Baltistan are ignored.</small>
+      </form>
+      <h2>Improve the open map</h2>
+      <p class="small">Fix or add paths, huts and passes on OpenStreetMap so every app benefits: <a id="osmEdit" target="_blank" rel="noopener">edit this area in OSM</a>. Only trace from imagery or your own GPS tracks.</p>
+      <h2>Offline</h2>
+      <p class="small">Areas and articles you have opened are cached on this device. <button id="clearCache" class="link">Clear cached data</button></p>
+      <h2>About</h2>
+      <p class="small">Karakoram Trails by KarakoramBaseCamp. Not a navigation or safety product: trails, heights and times are approximate and conditions change. Carry a map, tell someone your plan, and hire local guides for glaciers and high passes.</p>
+      <p class="small" id="attrib"></p>
+    </section>
+  </aside>
+  <div id="toast" role="status" hidden></div>
+</div>
+<script src="vendor/maplibre-gl.js"></script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
