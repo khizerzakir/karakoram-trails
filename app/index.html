@@ -20,7 +20,7 @@
 
   <!-- Map controls -->
   <div class="mapbar top">
-    <button id="loadView" class="pill">Load trails in this view</button>
+    <button id="loadView" class="pill">Loading trails…</button>
   </div>
   <div class="mapbar right" role="toolbar" aria-label="Map controls">
     <select id="basemap" aria-label="Basemap"></select>
@@ -78,6 +78,16 @@
       <div class="chips suggest" id="suggest"></div>
       <form id="askForm" class="ask"><input id="askInput" placeholder="Ask about trails…" autocomplete="off"><button class="primary">Ask</button></form>
       <small id="agentStatus" class="muted"></small>
+      <details id="aiBox">
+        <summary>AI connection</summary>
+        <form id="aiForm" class="card" autocomplete="off">
+          <p class="small">Chat with OpenAI using your own API key. The key is saved only in this browser on this device, and questions go straight from here to OpenAI, billed to your key. Don't save it on a shared phone. If the site's operator has set up the server or Cloudflare Worker, that is used instead and you don't need a key.</p>
+          <label>OpenAI API key <input id="aiKey" type="password" placeholder="sk-…" autocomplete="off" spellcheck="false"></label>
+          <label>Model <input id="aiModel" placeholder="gpt-4o" spellcheck="false"></label>
+          <div class="row"><button class="primary">Save and test</button><button type="button" id="aiRemove">Remove key</button></div>
+          <small id="aiMsg" class="muted" role="status"></small>
+        </form>
+      </details>
     </section>
 
     <section class="tab" id="tab-record" hidden>
@@ -124,7 +134,7 @@
     <section class="tab" id="tab-data" hidden>
       <h2>Data sources</h2>
       <ul id="sourceList" class="sources"></ul>
-      <button id="loadView2">Load OpenStreetMap trails in the current view</button>
+      <button id="loadView2">Reload OpenStreetMap trails around the map centre</button>
       <p id="dataStatus" class="muted small" role="status"></p>
       <h2>Add a data source</h2>
       <form id="srcForm" class="card">
@@ -134,6 +144,8 @@
         <button class="primary">Add source</button>
         <small class="muted">Lines become trails, points become places. Features outside Gilgit-Baltistan are ignored.</small>
       </form>
+      <h2>Wikiloc tracks</h2>
+      <p class="small">Wikiloc has many GPS tracks from walkers in Gilgit-Baltistan. Its data is owned by its authors and can't be copied into this app, but you can browse <a href="https://www.wikiloc.com/trails/hiking/pakistan" target="_blank" rel="noopener">hiking trails in Pakistan on Wikiloc</a>, download a GPX (free Wikiloc account) and import it under Record → Import. It then shows on your map, with profile and Garmin export, for your own use.</p>
       <h2>Improve the open map</h2>
       <p class="small">Fix or add paths, huts and passes on OpenStreetMap so every app benefits: <a id="osmEdit" target="_blank" rel="noopener">edit this area in OSM</a>. Only trace from imagery or your own GPS tracks.</p>
       <h2>Offline</h2>

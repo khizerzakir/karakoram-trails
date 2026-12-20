@@ -1,7 +1,7 @@
 {
   "name": "karakoram-trails",
-  "version": "2.2.0",
-  "description": "Trail app for Gilgit-Baltistan: 3D satellite map, open trail data, phone and Garmin recording, trail guide agent (Claude or OpenAI)",
+  "version": "2.3.0",
+  "description": "Trail app for Gilgit-Baltistan: 3D satellite map, OpenStreetMap tracks, phone and Garmin recording, trail guide agent (OpenAI or Claude)",
   "type": "module",
   "private": true,
   "engines": { "node": ">=18" },

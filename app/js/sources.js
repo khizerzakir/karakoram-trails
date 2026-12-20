@@ -54,33 +54,27 @@ function withinRegion(g) {
 }
 
 // ---------- OpenStreetMap via Overpass ----------
-let gbAreaKnown = null;
+// The map is split into fixed 0.1° cells. Each cell is fetched once, cached on the device for a
+// week, and reused, so panning around only downloads new ground.
+
+export const CELL = 0.1;
+const inflight = new Map();
 
 async function overpass(query) {
   let lastErr;
   for (const url of ENDPOINTS.overpass) {
-    try {
-      const r = await fetch(url, { method: 'POST', body: new URLSearchParams({ data: query }) });
-      if (r.status === 429 || r.status === 504) { lastErr = Error('Overpass is busy (HTTP ' + r.status + ')'); continue; }
-      if (!r.ok) throw Error('Overpass HTTP ' + r.status);
-      const j = await r.json();
-      if (j.remark && /runtime error|timed out/i.test(j.remark)) throw Error(j.remark);
-      return j;
-    } catch (e) { lastErr = e; }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const r = await fetch(url, { method: 'POST', body: new URLSearchParams({ data: query }) });
+        if (r.status === 429 || r.status === 504) { lastErr = Error('OpenStreetMap server is busy'); await new Promise(res => setTimeout(res, 1500 * (attempt + 1))); continue; }
+        if (!r.ok) throw Error('OpenStreetMap HTTP ' + r.status);
+        const j = await r.json();
+        if (j.remark && /runtime error|timed out|out of memory/i.test(j.remark)) throw Error('OpenStreetMap query timed out');
+        return j;
+      } catch (e) { lastErr = e; break; }
+    }
   }
   throw lastErr;
-}
-
-async function hasGBArea() {
-  if (gbAreaKnown != null) return gbAreaKnown;
-  const k = await kv.get('gbArea').catch(() => null);
-  if (k != null) return (gbAreaKnown = k);
-  try {
-    const j = await overpass(`[out:json][timeout:25];area["ISO3166-2"="${REGION.iso}"];out ids;`);
-    gbAreaKnown = j.elements.length > 0;
-    kv.set('gbArea', gbAreaKnown).catch(() => {});
-  } catch { return false; }
-  return gbAreaKnown;
 }
 
 /** Intersect a [W,S,E,N] view with the region box; null if outside. */
@@ -90,28 +84,53 @@ export function clipToRegion(b) {
   return c[0] < c[2] && c[1] < c[3] ? c : null;
 }
 
-export async function loadOSM(view) {
-  const b = clipToRegion(view);
-  if (!b) throw Error('This view is outside Gilgit-Baltistan.');
-  if (b[2] - b[0] > 0.8 || b[3] - b[1] > 0.6) throw Error('Zoom in a little to load OSM trails (area too large).');
-  const r = v => (Math.round(v * 50) / 50).toFixed(2);
-  const box = [b[1], b[0], b[3], b[2]].map(r).join(',');
-  const area = await hasGBArea();
-  const A = area ? '(area.gb)' : '';
-  const q = `[out:json][timeout:90];${area ? `area["ISO3166-2"="${REGION.iso}"]->.gb;` : ''}
+/**
+ * Cells covering what the walker is looking at, nearest to the centre first.
+ * Uses the un-tilted footprint, because a tilted 3D view reaches to the horizon.
+ */
+export function cellsAround([lon, lat], zoom, widthPx, heightPx, max = 9) {
+  const degPerPx = 360 / (512 * 2 ** zoom);
+  const hw = Math.min(0.35, widthPx / 2 * degPerPx), hh = Math.min(0.3, heightPx / 2 * degPerPx * Math.cos(lat * Math.PI / 180));
+  const box = clipToRegion([lon - hw, lat - hh, lon + hw, lat + hh]);
+  if (!box) return [];
+  const out = [];
+  for (let x = Math.floor(box[0] / CELL); x * CELL < box[2]; x++)
+    for (let y = Math.floor(box[1] / CELL); y * CELL < box[3]; y++)
+      out.push({ key: `${x}:${y}`, bbox: [x * CELL, y * CELL, (x + 1) * CELL, (y + 1) * CELL], d: Math.hypot((x + 0.5) * CELL - lon, (y + 0.5) * CELL - lat) });
+  return out.sort((a, b) => a.d - b.d).slice(0, max);
+}
+
+/** Cells covering a [W,S,E,N] box, up to `max`. */
+export function cellsInBox(b, max = 40) {
+  const box = clipToRegion(b); if (!box) return [];
+  const out = [];
+  for (let x = Math.floor(box[0] / CELL); x * CELL < box[2]; x++)
+    for (let y = Math.floor(box[1] / CELL); y * CELL < box[3]; y++)
+      out.push({ key: `${x}:${y}`, bbox: [x * CELL, y * CELL, (x + 1) * CELL, (y + 1) * CELL] });
+  return out.slice(0, max);
+}
+
+/** OSM trail data for one cell: { paths, routes, points, glaciers } FeatureCollections. */
+export function loadOSMCell(cell) {
+  if (inflight.has(cell.key)) return inflight.get(cell.key);
+  const [W, S, E, N] = cell.bbox.map(v => +v.toFixed(4));
+  const box = `${S},${W},${N},${E}`;
+  const q = `[out:json][timeout:60];
 (
- way[highway~"^(path|footway|bridleway)$"]${A}(${box});
- relation[route~"^(hiking|foot)$"]${A}(${box});
- nwr[tourism~"^(alpine_hut|wilderness_hut|camp_site)$"]${A}(${box});
- node[natural~"^(peak|saddle|spring)$"]${A}(${box});
- node[mountain_pass=yes]${A}(${box});
- node[amenity=drinking_water]${A}(${box});
- way[natural=glacier]${A}(${box});
- relation[natural=glacier]${A}(${box});
- nwr[sport=climbing]${A}(${box});
+ way[highway~"^(path|footway|bridleway|track|steps)$"](${box});
+ relation[route~"^(hiking|foot|mtb)$"](${box});
+ nwr[tourism~"^(alpine_hut|wilderness_hut|camp_site)$"](${box});
+ node[natural~"^(peak|saddle|spring)$"](${box});
+ node[mountain_pass=yes](${box});
+ node[amenity=drinking_water](${box});
+ way[natural=glacier](${box});
+ relation[natural=glacier](${box});
+ nwr[sport=climbing](${box});
 );
 out geom;`;
-  return cached('osm:' + box, 7 * DAY, async () => toLayers(await overpass(q)));
+  const p = cached('osmcell:' + cell.key, 7 * DAY, async () => toLayers(await overpass(q))).finally(() => inflight.delete(cell.key));
+  inflight.set(cell.key, p);
+  return p;
 }
 
 function toLayers(data) {
@@ -119,6 +138,7 @@ function toLayers(data) {
   for (const e of data.elements) {
     const t = e.tags || {}, props = { ...t, name: t.name || t['name:en'] || '', source: 'OpenStreetMap', osm_id: `${e.type}/${e.id}` };
     const kind = t.route ? 'routes' : t.natural === 'glacier' ? 'glaciers' : t.highway ? 'paths' : 'points';
+    if (t.highway === 'track') props.track = 1;
     props.kind = t.natural || t.tourism || (t.mountain_pass ? 'pass' : null) || t.amenity || (t.sport === 'climbing' ? 'climbing' : null) || kind;
     if (e.type === 'node') { out.points.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [e.lon, e.lat] }, properties: props }); continue; }
     if (e.type === 'way' && e.geometry) {

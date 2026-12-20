@@ -1,9 +1,9 @@
 // Service worker: app shell offline, and a capped cache of map/terrain tiles you have viewed,
 // so areas you looked at before a trek still show without signal.
-const SHELL = 'kt-shell-v1', TILES = 'kt-tiles-v1', MAX_TILES = 4000;
+const SHELL = 'kt-shell-v3', TILES = 'kt-tiles-v1', MAX_TILES = 4000;
 const FILES = ['./', 'index.html', 'css/app.css', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png',
   'vendor/maplibre-gl.js', 'vendor/maplibre-gl.css', 'data/trails.json',
-  'js/app.js', 'js/config.js', 'js/util.js', 'js/store.js', 'js/dem.js', 'js/formats.js', 'js/sources.js', 'js/recommender.js', 'js/agent.js', 'js/recorder.js'];
+  'js/app.js', 'js/config.js', 'js/util.js', 'js/store.js', 'js/dem.js', 'js/formats.js', 'js/sources.js', 'js/recommender.js', 'js/agent.js', 'js/recorder.js', 'js/llm-format.js', 'js/route.js'];
 const TILE_HOSTS = /arcgisonline\.com|maps\.eox\.at|opentopomap\.org|tile\.openstreetmap\.org|elevation-tiles-prod|basemaps-assets|fonts\.(googleapis|gstatic)\.com/;
 
 self.addEventListener('install', e => e.waitUntil(caches.open(SHELL).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));

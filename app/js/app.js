@@ -6,10 +6,11 @@ import { $, esc, fc, uid, safeUrl, hav, lineKm, lineParts, bboxOf, profileStats,
 import { trails as trailStore, kv, prefs } from './store.js';
 import { profileFor, elevation } from './dem.js';
 import { parseTrackFile, toGPX, toGeoJSON, fileSlug } from './formats.js';
-import { loadCatalogue, loadGeoJSONSource, loadOSM, loadWikidata, wikiSummary, wikiNearby, weather, WMO, allSources, setSourceOn, addCustomSource, removeCustomSource } from './sources.js';
+import { loadCatalogue, loadGeoJSONSource, loadOSMCell, cellsAround, cellsInBox, loadWikidata, wikiSummary, wikiNearby, weather, WMO, allSources, setSourceOn, addCustomSource, removeCustomSource } from './sources.js';
 import { normalise, FITNESS, EXPERIENCE, TIME, PLACES, MONTHS } from './recommender.js';
-import { TrailAgent, agentStatus } from './agent.js';
+import { TrailAgent, agentStatus, testOpenAI, DEFAULT_OPENAI_MODEL } from './agent.js';
 import { Recorder } from './recorder.js';
+import { routeTrail, routeBox } from './route.js';
 
 const GRADE_COL = ['#9db3bf', '#7fd38b', '#a8dbe6', '#f2a541', '#ff8a5b', '#ff5d7a'];
 const GRADE_TXT = ['Unknown', 'Easy', 'Moderate', 'Strenuous', 'Demanding', 'Expedition'];
@@ -17,7 +18,7 @@ const ALL_MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 
 const S = {
   catalogue: [], extra: {}, osm: { paths: fc(), routes: fc(), points: fc(), glaciers: fc() }, wd: fc(), mine: [],
-  filters: new Set(), selected: null, me: null, profiles: new Map(), trailsCache: null, draw: null, pickMode: false,
+  tracks: new Map(), trackTried: new Map(), filters: new Set(), selected: null, me: null, profiles: new Map(), trailsCache: null, draw: null, pickMode: false,
 };
 
 // ---------------------------------------------------------------- map
@@ -42,7 +43,7 @@ map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bott
 map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-left');
 
 const empty = () => fc();
-const DATA_SOURCES = ['glaciers', 'osmPaths', 'osmRoutes', 'extra', 'mine', 'osmPoints', 'wd', 'catalogue', 'sel', 'rec', 'draw', 'meAcc'];
+const DATA_SOURCES = ['glaciers', 'osmPaths', 'osmRoutes', 'catTracks', 'extra', 'mine', 'osmPoints', 'wd', 'catalogue', 'sel', 'rec', 'draw', 'meAcc'];
 
 let layersReady = false;
 const pendingData = {};
@@ -54,8 +55,10 @@ function setupLayers() {
   const L = (o) => map.addLayer(o);
   L({ id: 'glaciers', type: 'fill', source: 'glaciers', paint: { 'fill-color': '#bfe8f2', 'fill-opacity': 0.18 } });
   L({ id: 'glaciers-line', type: 'line', source: 'glaciers', paint: { 'line-color': '#bfe8f2', 'line-width': 1, 'line-opacity': 0.6 } });
-  L({ id: 'osmPaths', type: 'line', source: 'osmPaths', paint: { 'line-color': '#ffe3a8', 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1, 15, 2.5], 'line-dasharray': [2, 1.2], 'line-opacity': 0.9 } });
+  L({ id: 'osmTracks', type: 'line', source: 'osmPaths', filter: ['has', 'track'], paint: { 'line-color': '#f4f1e8', 'line-width': ['interpolate', ['linear'], ['zoom'], 10, 1, 15, 3], 'line-opacity': 0.75 } });
+  L({ id: 'osmPaths', type: 'line', source: 'osmPaths', filter: ['!', ['has', 'track']], layout: { 'line-cap': 'round' }, paint: { 'line-color': '#ffd166', 'line-width': ['interpolate', ['linear'], ['zoom'], 10, 1.2, 15, 3], 'line-dasharray': [2, 1.2], 'line-opacity': 0.95 } });
   L({ id: 'osmRoutes', type: 'line', source: 'osmRoutes', paint: { 'line-color': '#a8dbe6', 'line-width': 3.5, 'line-opacity': 0.95 } });
+  L({ id: 'catTracks', type: 'line', source: 'catTracks', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'col'], 'line-width': ['interpolate', ['linear'], ['zoom'], 9, 2.5, 14, 5], 'line-opacity': 0.95 } });
   L({ id: 'extra', type: 'line', source: 'extra', filter: ['!=', ['geometry-type'], 'Point'], paint: { 'line-color': '#7fd38b', 'line-width': 3.5 } });
   L({ id: 'extra-pts', type: 'circle', source: 'extra', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-color': '#7fd38b', 'circle-radius': 5, 'circle-stroke-color': '#0f1d26', 'circle-stroke-width': 1.5 } });
   L({ id: 'mine', type: 'line', source: 'mine', paint: { 'line-color': '#f2a541', 'line-width': 4 } });
@@ -75,13 +78,14 @@ function setupLayers() {
     paint: { 'text-color': '#ffffff', 'text-halo-color': '#0f1d26', 'text-halo-width': 1.6 } });
   L({ id: 'sel-pts', type: 'circle', source: 'sel', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-radius': 8, 'circle-color': ['match', ['get', 'role'], 'start', '#7fd38b', '#ff5d7a'], 'circle-stroke-color': '#fff', 'circle-stroke-width': 2.5 } });
 
-  for (const id of ['catalogue', 'osmRoutes', 'osmPaths', 'extra', 'extra-pts', 'mine', 'osmPoints', 'wd']) {
+  for (const id of ['catalogue', 'catTracks', 'osmRoutes', 'osmPaths', 'osmTracks', 'extra', 'extra-pts', 'mine', 'osmPoints', 'wd']) {
     map.on('mouseenter', id, () => { if (!S.draw && !S.pickMode) map.getCanvas().style.cursor = 'pointer'; });
     map.on('mouseleave', id, () => { map.getCanvas().style.cursor = ''; });
   }
   map.on('click', onMapClick);
   map.on('moveend', updateEditLink);
-  updateEditLink();
+  map.on('moveend', autoOSM);
+  updateEditLink(); autoOSM();
 }
 map.on('style.load', setupLayers);
 map.on('load', setupLayers);
@@ -118,10 +122,12 @@ async function boot() {
     S.catalogue = cat.trails.map(t => ({ ...normalise({ ...t, source: 'Catalogue' }), grades: cat.grades }));
   } catch (e) { console.error('catalogue', e); toast('Trail catalogue failed to load'); }
   S.mine = await trailStore.all().catch(() => []);
+  try { for (const [id, f] of Object.entries((await kv.get('catTracks')) || {})) S.tracks.set(id, f); } catch { /* none */ }
+  applyTracks();
   invalidate(); drawCatalogue(); drawMine(); renderList(); renderMine();
   await loadEnabledSources();
   if (await rec.restore()) { switchTab('record'); toast('Unfinished recording found — resume or finish it.'); }
-  agentStatus().then(s => { $('agentStatus').textContent = s ? `Guide: ${s.label} (${s.model}) with live trail tools.` : 'Guide: offline trail matcher (works without signal). Run the included server with an Anthropic or OpenAI API key for the AI agent.'; });
+  showAgentStatus();
   fetch(CONTRIBUTE_ENDPOINT, { cache: 'no-store' }).then(r => r.ok && r.json()).then(j => { S.canContribute = !!j?.ok; renderMine(); }).catch(() => {});
 }
 
@@ -139,23 +145,52 @@ async function loadEnabledSources() {
   invalidate(); renderList(); renderSources(srcs);
 }
 
-async function loadView() {
-  if (!allSources().find(s => s.id === 'osm')?.on) { toast('OpenStreetMap source is switched off in Data.'); return; }
-  const b = map.getBounds(), btns = [$('loadView'), $('loadView2')];
-  btns.forEach(x => { x.disabled = true; }); $('loadView').textContent = 'Loading OpenStreetMap…';
-  try {
-    const d = await loadOSM([b.getWest(), b.getSouth(), b.getEast(), b.getNorth()]);
-    for (const k of ['paths', 'routes', 'points', 'glaciers']) {
-      const seen = new Set(S.osm[k].features.map(f => f.properties.osm_id));
-      S.osm[k] = fc([...S.osm[k].features, ...d[k].features.filter(f => !seen.has(f.properties.osm_id))]);
-    }
-    setData('osmPaths', S.osm.paths); setData('osmRoutes', S.osm.routes); setData('osmPoints', S.osm.points); setData('glaciers', S.osm.glaciers);
-    const msg = `OpenStreetMap: ${d.paths.features.length} paths, ${d.routes.features.length} routes, ${d.points.features.length} peaks/huts/passes, ${d.glaciers.features.length} glaciers${d.fromCache ? ' (cached)' : ''}.`;
-    $('dataStatus').textContent = msg; toast(msg);
-    invalidate(); renderList();
-  } catch (e) { toast(e.message); $('dataStatus').textContent = e.message; }
-  finally { btns.forEach(x => { x.disabled = false; }); $('loadView').textContent = 'Load trails in this view'; }
+// OpenStreetMap trails load automatically, a cell at a time, around wherever the map rests.
+const OSM_KINDS = ['paths', 'routes', 'points', 'glaciers'];
+const osmIds = Object.fromEntries(OSM_KINDS.map(k => [k, new Set()]));
+const loadedCells = new Set();
+let osmGen = 0, osmTimer = null, pillTimer = null;
+const osmOn = () => allSources().find(s => s.id === 'osm')?.on;
+
+function pill(text, keepMs) {
+  $('loadView').textContent = text; clearTimeout(pillTimer);
+  if (keepMs) pillTimer = setTimeout(() => { $('loadView').textContent = 'Reload trails here'; }, keepMs);
 }
+
+function mergeOSM(d) {
+  let added = 0;
+  for (const k of OSM_KINDS) {
+    const fresh = d[k].features.filter(f => !osmIds[k].has(f.properties.osm_id));
+    fresh.forEach(f => osmIds[k].add(f.properties.osm_id)); added += fresh.length;
+    if (fresh.length) S.osm[k] = fc([...S.osm[k].features, ...fresh]);
+  }
+  if (!added) return;
+  setData('osmPaths', S.osm.paths); setData('osmRoutes', S.osm.routes); setData('osmPoints', S.osm.points); setData('glaciers', S.osm.glaciers);
+  invalidate(); clearTimeout(mergeOSM.t); mergeOSM.t = setTimeout(renderList, 400);
+}
+
+function autoOSM() { clearTimeout(osmTimer); osmTimer = setTimeout(() => loadAround(false), 700); }
+
+async function loadAround(manual) {
+  if (!osmOn()) { if (manual) toast('OpenStreetMap is switched off in the Data tab.'); return; }
+  if (!manual && map.getZoom() < 10.3) { pill('Zoom in to see trails'); return; }
+  const c = map.getCenter(), cv = map.getCanvas();
+  const cells = cellsAround([c.lng, c.lat], Math.max(map.getZoom(), 10.3), cv.clientWidth, cv.clientHeight).filter(x => !loadedCells.has(x.key));
+  if (!cells.length) { if (manual) pill(`${S.osm.paths.features.length + S.osm.routes.features.length} trails loaded`, 2500); return; }
+  const gen = ++osmGen; let done = 0, lastErr = null;
+  pill(`Loading trails… 0/${cells.length}`);
+  for (const cell of cells) {
+    if (gen !== osmGen) return; // the map moved on; a newer load has taken over
+    try { mergeOSM(await loadOSMCell(cell)); loadedCells.add(cell.key); }
+    catch (e) { lastErr = e; }
+    done++; if (gen === osmGen) pill(`Loading trails… ${done}/${cells.length}`);
+  }
+  if (gen !== osmGen) return;
+  const n = S.osm.paths.features.length + S.osm.routes.features.length;
+  if (lastErr) { pill('Some trails failed — tap to retry'); $('dataStatus').textContent = 'OpenStreetMap: ' + lastErr.message + '. Check your connection or try again in a minute.'; }
+  else { pill(`${n} trail segments loaded`, 3000); $('dataStatus').textContent = `OpenStreetMap: ${S.osm.paths.features.length} paths and tracks, ${S.osm.routes.features.length} named routes, ${S.osm.points.features.length} peaks/huts/passes/springs, ${S.osm.glaciers.features.length} glaciers loaded.`; }
+}
+const loadView = () => loadAround(true);
 $('loadView').onclick = loadView; $('loadView2').onclick = loadView;
 
 // ---------------------------------------------------------------- trail model
@@ -224,7 +259,7 @@ function renderList() {
   const all = trailsAll().filter(matchesFilters);
   const c = S.me || [map.getCenter().lng, map.getCenter().lat];
   all.sort((a, b) => (a.source === 'Catalogue' ? 0 : 1) - (b.source === 'Catalogue' ? 0 : 1) || hav(c, a.trailhead) - hav(c, b.trailhead));
-  $('listInfo').textContent = `${all.length} trail${all.length === 1 ? '' : 's'} · sorted by distance from ${S.me ? 'you' : 'the map centre'}. Load OpenStreetMap trails for the area you are viewing with the button on the map.`;
+  $('listInfo').textContent = `${all.length} trail${all.length === 1 ? '' : 's'} · sorted by distance from ${S.me ? 'you' : 'the map centre'}. OpenStreetMap paths load on the map as you move; named routes also appear here.`;
   const ol = $('trailList'); ol.replaceChildren(...all.slice(0, 120).map(t => trailCard(t, { from: c })));
 }
 
@@ -242,6 +277,7 @@ function trailCard(t, { from, compact } = {}) {
 // ---------------------------------------------------------------- trail detail
 async function openTrail(id) {
   const t = findTrail(id); if (!t) return;
+  if (t.source === 'Catalogue' && !t.feature && S.tracks.has(t.id)) attachTrack(t, S.tracks.get(t.id));
   S.selected = t; switchTab('explore');
   $('exploreList').hidden = true; const d = $('detail'); d.hidden = false;
   const line = t.feature || null;
@@ -269,7 +305,9 @@ async function openTrail(id) {
       <div><b style="color:${GRADE_COL[t.grade || 0]}">${t.grade ? t.grade + '/5' : '–'}</b><span>${GRADE_TXT[t.grade || 0]}</span></div>
       <div><b>${esc(season)}</b><span>${inSeason ? 'in season now' : 'out of season now'}</span></div>
     </div>
-    ${line ? '<svg id="prof" class="profile" role="img" aria-label="Elevation profile"></svg><small class="muted" id="profNote">Elevation from open DEM tiles. Move along the profile to see the spot on the map.</small>' : `<p class="small muted">This catalogue entry has a trailhead (green) and destination (red), not a mapped line. Load OpenStreetMap paths around it, or record it and add your track.</p><button id="dFindOSM">Find OpenStreetMap paths here</button>`}
+    ${line ? '<svg id="prof" class="profile" role="img" aria-label="Elevation profile"></svg><small class="muted" id="profNote">Elevation from open DEM tiles. Move along the profile to see the spot on the map.</small>' : ''}
+    ${line?.properties?.computed ? '<p class="small muted">Track drawn along OpenStreetMap paths from the trailhead (green) to the destination (red). Check it against the satellite image: paths can be incomplete or out of date.</p>' : ''}
+    ${!line ? `<p class="small" id="trackStatus">${t.source === 'Catalogue' ? 'Finding the track on OpenStreetMap…' : 'Trailhead (green) and destination (red).'}</p><button id="dFindOSM">Show OpenStreetMap paths here</button>` : ''}
     ${t.highlights ? `<p>${esc(t.highlights)}</p>` : ''}
     ${t.access ? `<p class="small"><b>Access:</b> ${esc(t.access)}</p>` : ''}
     ${t.cautions ? `<p class="warn">${esc(t.cautions)}</p>` : ''}
@@ -281,17 +319,59 @@ async function openTrail(id) {
       ${isMine ? '<button id="dEdit">Edit details</button>' : ''}
     </div>
     <div id="wx"></div>
+    <h3 style="margin-top:18px">Tracks from other walkers</h3>
+    <p class="small">Search <a href="${esc(wikilocSearch(t))}" target="_blank" rel="noopener">Wikiloc for “${esc(shortName(t.name))}”</a>. Download a track's GPX there (free Wikiloc account), then add it under Record → Import. Wikiloc tracks belong to their authors, so keep them for personal use.</p>
     <h3 style="margin-top:18px">Trail wiki</h3><div id="wiki" class="small muted">Loading Wikipedia…</div>
     <p class="small">${t.osm ? `<a href="https://www.openstreetmap.org/${esc(t.osm)}" target="_blank" rel="noopener">View on OpenStreetMap</a> · ` : ''}<a href="https://www.openstreetmap.org/edit#map=15/${t.trailhead[1]}/${t.trailhead[0]}" target="_blank" rel="noopener">Improve this area on OpenStreetMap</a></p>`;
   d.querySelector('.back').onclick = closeDetail;
   d.querySelector('#dAsk').onclick = () => { switchTab('ask'); $('askInput').value = `Is ${t.name} right for me? What should I know?`; $('askInput').focus(); };
   d.querySelector('#dWx').onclick = () => showWeather(t);
   if (line) d.querySelector('#dGarmin').onclick = () => sendToGarmin(t.feature);
-  d.querySelector('#dFindOSM')?.addEventListener('click', async () => { map.once('moveend', loadView); map.fitBounds([[bb[0] - 0.05, bb[1] - 0.05], [bb[2] + 0.05, bb[3] + 0.05]], { padding: panelPad(), duration: 800 }); });
+  d.querySelector('#dFindOSM')?.addEventListener('click', () => { map.once('moveend', loadView); map.fitBounds([[bb[0] - 0.05, bb[1] - 0.05], [bb[2] + 0.05, bb[3] + 0.05]], { padding: panelPad(), duration: 800 }); });
   d.querySelector('#dEdit')?.addEventListener('click', () => editMine(t.feature));
   d.scrollIntoView?.({ block: 'start' });
   if (line) drawProfile(t);
   showWiki(t);
+  if (!line && t.source === 'Catalogue') findTrack(t);
+}
+
+// ---------------------------------------------------------------- computed tracks for catalogue trails
+const shortName = n => n.replace(/\s*\(.*?\)\s*/g, ' ').split(/[–—:]/)[0].trim();
+const wikilocSearch = t => 'https://www.google.com/search?q=' + encodeURIComponent(`site:wikiloc.com ${shortName(t.name)} ${t.area || ''} Pakistan`);
+
+function attachTrack(t, f) {
+  t.feature = f; t.km = +lineKm(f.geometry.coordinates).toFixed(2);
+}
+function applyTracks() {
+  setData('catTracks', fc([...S.tracks].map(([id, f]) => {
+    const t = S.catalogue.find(x => x.id === id);
+    return { type: 'Feature', geometry: f.geometry, properties: { id, name: t?.name || '', col: GRADE_COL[t?.grade || 0] } };
+  })));
+}
+async function findTrack(t) {
+  const status = () => S.selected?.id === t.id ? $('trackStatus') : null;
+  const tried = S.trackTried.get(t.id);
+  if (tried && Date.now() - tried.at < 10 * 60e3) { if (status()) status().textContent = 'No track drawn: ' + tried.reason + '.'; return; }
+  if (!osmOn()) { if (status()) status().textContent = 'Turn on OpenStreetMap in the Data tab to draw this track.'; return; }
+  const cells = cellsInBox(routeBox(t), 40);
+  if (!cells.length) return;
+  let failed = 0;
+  for (let i = 0; i < cells.length; i++) {
+    if (status()) status().textContent = `Finding the track on OpenStreetMap… ${i + 1}/${cells.length}`;
+    if (loadedCells.has(cells[i].key)) continue;
+    try { mergeOSM(await loadOSMCell(cells[i])); loadedCells.add(cells[i].key); } catch { failed++; }
+  }
+  const r = routeTrail(t, S.osm.paths.features);
+  if (r.feature) {
+    S.tracks.set(t.id, r.feature); attachTrack(t, r.feature); applyTracks();
+    kv.set('catTracks', Object.fromEntries(S.tracks)).catch(() => {});
+    S.profiles.delete(t.id); invalidate();
+    if (S.selected?.id === t.id) openTrail(t.id);
+  } else {
+    const reason = failed ? 'OpenStreetMap could not be reached for part of this area' : r.reason;
+    if (!failed) S.trackTried.set(t.id, { at: Date.now(), reason });
+    if (status()) status().textContent = `No track drawn: ${reason}. The yellow paths nearby are what OpenStreetMap has; you can record the walk or import a GPX.`;
+  }
 }
 function closeDetail() { $('detail').hidden = true; $('exploreList').hidden = false; S.selected = null; setData('sel', fc()); hoverMarker.remove(); }
 
@@ -356,11 +436,11 @@ async function showWeather(t) {
 function onMapClick(e) {
   if (S.draw) { addDrawPoint([e.lngLat.lng, e.lngLat.lat]); return; }
   if (S.pickMode) { S.pickMode = false; map.getCanvas().style.cursor = ''; setStart([e.lngLat.lng, e.lngLat.lat], 'picked point'); switchTab('ask'); return; }
-  const layers = ['catalogue', 'mine', 'extra', 'extra-pts', 'osmRoutes', 'osmPoints', 'wd', 'osmPaths'].filter(l => map.getLayer(l));
+  const layers = ['catalogue', 'catTracks', 'mine', 'extra', 'extra-pts', 'osmRoutes', 'osmPoints', 'wd', 'osmPaths', 'osmTracks'].filter(l => map.getLayer(l));
   const f = map.queryRenderedFeatures([[e.point.x - 6, e.point.y - 6], [e.point.x + 6, e.point.y + 6]], { layers })[0];
   if (!f) return;
   const p = f.properties, src = f.layer.id;
-  if (src === 'catalogue') return openTrail(p.id);
+  if (src === 'catalogue' || src === 'catTracks') return openTrail(p.id);
   if (src === 'mine') return openTrail(String(S.mine.find(m => m.id === p.id || m.properties.id === p.id)?.id ?? p.id));
   if (f.geometry.type === 'Point') {
     const wp = p.wikipedia ? `<br><a href="https://en.wikipedia.org/wiki/${encodeURIComponent(String(p.wikipedia).replace(/^en:/, '').replace(/ /g, '_'))}" target="_blank" rel="noopener">Wikipedia</a>` : '';
@@ -368,9 +448,9 @@ function onMapClick(e) {
     return;
   }
   // Lines from OSM / extra sources: find the full feature (rendered ones are tiled)
-  const pool = src === 'osmRoutes' ? S.osm.routes.features : src === 'osmPaths' ? S.osm.paths.features : Object.values(S.extra).flatMap(c => c.features);
+  const pool = src === 'osmRoutes' ? S.osm.routes.features : src === 'osmPaths' || src === 'osmTracks' ? S.osm.paths.features : Object.values(S.extra).flatMap(c => c.features);
   const full = pool.find(x => (p.osm_id && x.properties.osm_id === p.osm_id) || (p.id && x.properties.id === p.id)) || { type: 'Feature', geometry: f.geometry, properties: { ...p } };
-  const t = lineTrail(full, src === 'osmPaths' ? 'OpenStreetMap path' : src === 'osmRoutes' ? 'OpenStreetMap route' : (p.source || 'Data source'));
+  const t = lineTrail(full, src === 'osmTracks' ? 'OpenStreetMap track' : src === 'osmPaths' ? 'OpenStreetMap path' : src === 'osmRoutes' ? 'OpenStreetMap route' : (p.source || 'Data source'));
   S.adhoc = S.adhoc || new Map(); S.adhoc.set(t.id, t);
   openTrail(t.id);
 }
@@ -440,7 +520,7 @@ $('askForm').onsubmit = async e => {
   try {
     const r = await agent.ask(q, s => { wait.textContent = s; });
     wait.remove();
-    addMsg('bot', r.text || '(no answer)', r.ids, r.mode === 'ai' ? `${r.label} · check conditions locally` : 'Offline guide · figures approximate');
+    addMsg('bot', r.text || '(no answer)', r.ids, r.note || (r.mode === 'ai' ? `${r.label} · check conditions locally` : 'Offline guide · figures approximate'));
     if (r.ids?.length) {
       const pts = r.ids.map(findTrail).filter(Boolean).map(t => t.trailhead), bb = bboxOf(pts);
       if (pts.length > 1) map.fitBounds([[bb[0], bb[1]], [bb[2], bb[3]]], { padding: panelPad(), maxZoom: 12, pitch: 50 });
@@ -448,6 +528,25 @@ $('askForm').onsubmit = async e => {
     }
   } catch (err) { wait.textContent = 'Sorry — ' + err.message; }
 };
+
+async function showAgentStatus(force) {
+  const s = await agentStatus(force);
+  $('agentStatus').textContent = s ? `Guide: ${s.label} (${s.model})${s.via === 'device' ? ' with your key' : ''} · uses live trail tools.` : 'Guide: offline trail matcher (works without signal). Add an OpenAI key under "AI connection" to chat with OpenAI.';
+}
+$('aiModel').value = prefs.get('openaiModel', ''); $('aiModel').placeholder = DEFAULT_OPENAI_MODEL;
+if (prefs.get('openaiKey', '')) $('aiKey').placeholder = 'Saved — enter a new key to replace it';
+$('aiForm').onsubmit = async e => {
+  e.preventDefault();
+  const key = $('aiKey').value.trim();
+  if (key && !/^sk-[\w-]{20,}$/.test(key)) { $('aiMsg').textContent = 'That does not look like an OpenAI key (it starts with sk-).'; return; }
+  if (key) prefs.set('openaiKey', key);
+  prefs.set('openaiModel', $('aiModel').value.trim());
+  $('aiKey').value = ''; if (prefs.get('openaiKey', '')) $('aiKey').placeholder = 'Saved — enter a new key to replace it';
+  $('aiMsg').textContent = 'Testing…';
+  try { $('aiMsg').textContent = await testOpenAI(); } catch (err) { $('aiMsg').textContent = err.message; }
+  agent.reset(); showAgentStatus();
+};
+$('aiRemove').onclick = async () => { prefs.set('openaiKey', ''); $('aiKey').value = ''; $('aiKey').placeholder = 'sk-…'; $('aiMsg').textContent = 'Key removed from this device.'; agent.reset(); showAgentStatus(true); };
 
 // ---------------------------------------------------------------- recording
 const rec = new Recorder((s, r) => {
@@ -558,7 +657,7 @@ function renderMine() {
     const li = document.createElement('li');
     li.innerHTML = `<span class="bar" style="background:${GRADE_COL[p.grade || 0]}"></span><b>${esc(p.name)}</b>
       <span class="meta">${esc([fmtKm(st.km ?? lineParts(f.geometry).reduce((s, c) => s + lineKm(c), 0)), st.gain != null ? `↑${st.gain} m` : '', st.max ? `max ${st.max} m` : '', { phone: 'Phone GPS', garmin: 'Garmin', import: 'Imported', drawn: 'Planned route' }[p.origin] || '', new Date(p.created).toLocaleDateString()].filter(Boolean).join(' · '))}</span>
-      <span class="acts"><button data-a="garmin">To Garmin</button><button data-a="share">Share GPX</button><button data-a="geojson">GeoJSON</button>${S.canContribute ? '<button data-a="submit" title="Shares this track publicly for review">Submit publicly</button>' : ''}<button data-a="hide">${p.hidden ? 'Show' : 'Hide'}</button><button data-a="del">Delete</button></span>`;
+      <span class="acts"><button data-a="garmin">To Garmin</button><button data-a="share">Share GPX</button><button data-a="geojson">GeoJSON</button>${S.canContribute && !thirdParty(p) ? '<button data-a="submit" title="Shares this track publicly for review">Submit publicly</button>' : ''}<button data-a="hide">${p.hidden ? 'Show' : 'Hide'}</button><button data-a="del">Delete</button></span>`;
     li.onclick = async e => {
       const a = e.target.dataset?.a;
       if (!a) return openTrail(String(f.id));
@@ -596,7 +695,9 @@ function sendToGarmin(f) {
   toast('GPX saved. Garmin Connect → Training & Planning → Courses → Import, then “Send to device”. Or copy it to GARMIN/NewFiles over USB.', 9000);
 }
 
+const thirdParty = p => /wikiloc|alltrails|komoot|strava|outdooractive/i.test(`${p.creator || ''} ${p.link || ''}`);
 async function submitCommunity(f) {
+  if (thirdParty(f.properties)) { toast('This track came from another service and belongs to its author, so it can\'t be shared publicly.'); return; }
   try {
     const p = f.properties;
     const body = { type: 'Feature', geometry: f.geometry, properties: { name: p.name, grade: p.grade, notes: p.notes, waypoints: p.waypoints, stats: p.stats, origin: p.origin } };
@@ -629,7 +730,7 @@ $('drawDone').onclick = async () => {
 function renderSources(srcs = allSources()) {
   $('sourceList').innerHTML = srcs.map(s => `<li><input type="checkbox" data-id="${esc(s.id)}" ${s.on ? 'checked' : ''} aria-label="Use ${esc(s.name)}"><div><b>${esc(s.name)}</b><small>${esc(s.license || '')}${s.count != null ? ` · ${s.count} features` : ''}${s.id === 'wikidata' && S.wd.features.length ? ` · ${S.wd.features.length} places` : ''}${s.err ? ' · ' + esc(s.err) : ''}</small></div>${s.custom ? `<button data-rm="${esc(s.id)}">Remove</button>` : '<span></span>'}</li>`).join('');
 }
-$('sourceList').onchange = e => { const id = e.target.dataset.id; if (!id) return; setSourceOn(id, e.target.checked); loadEnabledSources(); if (id === 'osm' && !e.target.checked) { S.osm = { paths: fc(), routes: fc(), points: fc(), glaciers: fc() }; ['osmPaths', 'osmRoutes', 'osmPoints', 'glaciers'].forEach(x => setData(x, fc())); invalidate(); renderList(); } };
+$('sourceList').onchange = e => { const id = e.target.dataset.id; if (!id) return; setSourceOn(id, e.target.checked); loadEnabledSources(); if (id === 'osm' && !e.target.checked) { S.osm = { paths: fc(), routes: fc(), points: fc(), glaciers: fc() }; OSM_KINDS.forEach(k => osmIds[k].clear()); loadedCells.clear(); ['osmPaths', 'osmRoutes', 'osmPoints', 'glaciers'].forEach(x => setData(x, fc())); invalidate(); renderList(); } if (id === 'osm' && e.target.checked) loadView(); };
 $('sourceList').onclick = e => { const id = e.target.dataset?.rm; if (id) { removeCustomSource(id); loadEnabledSources(); } };
 $('srcForm').onsubmit = e => {
   e.preventDefault();

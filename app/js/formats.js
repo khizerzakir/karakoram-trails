@@ -33,6 +33,7 @@ function lineFeature(parts, times, props) {
 function fromGPX(xml, fallback) {
   const lines = [], points = [];
   const docName = txt(xml.documentElement, 'name') || fallback;
+  const creator = xml.documentElement.getAttribute('creator') || '';
   for (const [cont, seg, pt] of [['trk', 'trkseg', 'trkpt'], ['rte', null, 'rtept']]) {
     for (const t of kids(xml, cont)) {
       const segs = seg ? kids(t, seg) : [t], parts = [], times = [];
@@ -46,7 +47,7 @@ function fromGPX(xml, fallback) {
         }
         parts.push(c);
       }
-      const f = lineFeature(parts, times, { name: txt(t, 'name') || docName, desc: txt(t, 'desc') });
+      const f = lineFeature(parts, times, { name: txt(t, 'name') || docName, desc: txt(t, 'desc'), creator: creator || undefined, link: kids(xml, 'link')[0]?.getAttribute('href') || undefined });
       if (f) lines.push(f);
     }
   }

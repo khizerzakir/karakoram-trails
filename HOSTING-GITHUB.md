@@ -8,7 +8,7 @@ GitHub Pages hosts the app for free. Pages only serves files, so two parts run e
 | AI agent (Claude or OpenAI) | **Cloudflare Worker** holding your API key | Worker free; you pay the AI provider for usage | Optional |
 | Community submissions | Same Worker → **GitHub Issues** → label to publish | Free | Optional |
 
-Without the Worker the app still works fully, with the offline guide in the Ask tab.
+Without the Worker the app still works fully. To chat with OpenAI without a Worker, open **Ask → AI connection** and paste your own OpenAI key: it is saved only in that browser, so it suits your own phone, not a key you'd share with the public.
 
 Replace `YOUR-NAME` below with your GitHub username.
 

@@ -6,16 +6,54 @@ import { AGENT } from './config.js';
 import { recommend, parseQuestion, MONTHS } from './recommender.js';
 import { fmtH, hav } from './util.js';
 import { weather, WMO } from './sources.js';
+import { prefs } from './store.js';
+import { toOpenAI, fromOpenAI } from './llm-format.js';
+
+const OPENAI_URL = 'https://api.openai.com/v1/chat/completions';
+export const DEFAULT_OPENAI_MODEL = 'gpt-4o';
 
 let online = null;
-export async function agentStatus() {
-  if (online !== null) return online;
+/**
+ * Which AI answers: the server/Worker (keys kept server-side) if it responds, otherwise an OpenAI
+ * key the walker saved on this device, otherwise none (offline guide).
+ */
+export async function agentStatus(force = false) {
+  if (online !== null && !force) return online;
+  online = false;
   try {
     const r = await fetch(AGENT.endpoint, { method: 'GET', cache: 'no-store' });
     const j = r.ok ? await r.json() : null;
-    online = j?.ok ? { model: j.model, provider: j.provider || 'anthropic', label: j.provider === 'openai' ? 'OpenAI' : 'Claude' } : false;
-  } catch { online = false; }
+    if (j?.ok) online = { model: j.model, provider: j.provider || 'anthropic', label: j.provider === 'openai' ? 'OpenAI' : 'Claude', via: 'server' };
+  } catch { /* no server */ }
+  if (!online && prefs.get('openaiKey', '')) online = { model: prefs.get('openaiModel', '') || DEFAULT_OPENAI_MODEL, provider: 'openai', label: 'OpenAI', via: 'device' };
   return online;
+}
+
+/** One model turn. Body and result use the Anthropic Messages format. */
+async function callAI(body) {
+  if (online?.via === 'device') {
+    const r = await fetch(OPENAI_URL, { method: 'POST', headers: { authorization: 'Bearer ' + prefs.get('openaiKey', ''), 'content-type': 'application/json' },
+      body: JSON.stringify({ model: online.model, max_tokens: 1500, messages: toOpenAI(body.system, body.messages),
+        tools: body.tools.map(t => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.input_schema } })) }) });
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 401) throw Error('OpenAI rejected the API key — check it under AI connection');
+    if (r.status === 404 || j?.error?.code === 'model_not_found') throw Error(`OpenAI model "${online.model}" is not available to this key — change it under AI connection`);
+    if (r.status === 429) throw Error('OpenAI rate limit or credit limit reached');
+    if (!r.ok) throw Error('OpenAI: ' + (j?.error?.message || 'HTTP ' + r.status));
+    return fromOpenAI(j, online.model);
+  }
+  const r = await fetch(AGENT.endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw Error(`${online?.label || 'AI'}: ${j.error || 'HTTP ' + r.status}`);
+  return j;
+}
+
+/** Quick check that a saved OpenAI key works (used by the settings form). */
+export async function testOpenAI() {
+  await agentStatus(true);
+  if (online?.via !== 'device') return online ? `Using the ${online.label} connection from the server.` : 'No key saved.';
+  const msg = await callAI({ system: 'Reply with the single word: ready', messages: [{ role: 'user', content: 'ping' }], tools: [] });
+  return `Connected to OpenAI (${msg.model}).`;
 }
 
 const SYSTEM = ctx => `You are the Karakoram Trails guide, a trail-planning assistant for Gilgit-Baltistan, Pakistan only.
@@ -23,6 +61,7 @@ Today is ${ctx.today} (month ${ctx.month}). Answer in the user's language, brief
 
 Use the tools: recommend_trails to match trails to the walker's time, location, fitness and experience; search_trails and trail_details for facts; get_weather for a forecast at trail altitude; show_trails to put your chosen trails on the map as cards (always call it for trails you recommend).
 Only recommend trails returned by the tools. Catalogue figures are approximate; say so when timing or safety depends on them.
+When a walker wants other people's GPS tracks, point them to the wikiloc_search link from trail_details: they can download a GPX there and import it in the app (Record → Import). Never claim to have Wikiloc data yourself.
 If time available, fitness or experience is unknown and matters, use the walker profile given below; ask one short question only if the profile is empty.
 
 Safety: you are not a substitute for a local guide. Flag altitude above 3,000 m (acclimatise, descend if symptoms worsen), glacier travel (needs a guide and rope), river crossings, rockfall, winter ice and short daylight, and that restricted areas such as the Baltoro need a permit and licensed operator. Encourage telling someone the plan and carrying a satellite communicator such as a Garmin inReach on remote treks. Never encourage a trail beyond the walker's stated experience.
@@ -59,8 +98,13 @@ export class TrailAgent {
     const ctx = this.context();
     const status = await agentStatus();
     if (status) {
+      const mark = this.history.length;
       try { return await this.askClaude(text, ctx, onUpdate); }
-      catch (e) { console.warn('Agent fell back to offline guide:', e); online = false; }
+      catch (e) {
+        console.warn('Agent fell back to offline guide:', e);
+        this.history.length = mark; // drop the failed exchange so the conversation stays valid
+        return { ...this.offline(text, ctx), note: `${e.message}. Answered by the offline guide instead.` };
+      }
     }
     return this.offline(text, ctx);
   }
@@ -112,10 +156,7 @@ export class TrailAgent {
     this.history.push({ role: 'user', content: text });
     let shown = [];
     for (let turn = 0; turn < AGENT.maxTurns; turn++) {
-      const r = await fetch(AGENT.endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ system: SYSTEM(ctx), messages: this.history.slice(-16), tools: TOOLS }) });
-      if (!r.ok) throw Error('Agent HTTP ' + r.status);
-      const msg = await r.json();
+      const msg = await callAI({ system: SYSTEM(ctx), messages: trimHistory(this.history), tools: TOOLS });
       this.history.push({ role: 'assistant', content: msg.content });
       const uses = msg.content.filter(b => b.type === 'tool_use');
       const said = msg.content.filter(b => b.type === 'text').map(b => b.text).join('\n').trim();
@@ -154,6 +195,7 @@ export class TrailAgent {
         const t = byId(a.id); if (!t) throw Error('Unknown trail id');
         const loc = ctx.location;
         return { ...brief(t), gain_m: t.gain, access: t.access, highlights: t.highlights, cautions: t.cautions, wikipedia: t.wiki, trailhead: t.trailhead,
+          drawn_track_km: t.feature ? t.km : null, wikiloc_search: 'https://www.google.com/search?q=' + encodeURIComponent('site:wikiloc.com ' + t.name + ' Pakistan'),
           km_from_walker: loc ? +hav(loc, t.trailhead).toFixed(1) : null };
       }
       case 'get_weather': {
@@ -165,6 +207,13 @@ export class TrailAgent {
       default: throw Error('Unknown tool');
     }
   }
+}
+
+// Keep the last turns, starting on a plain user message so tool calls and results stay paired.
+function trimHistory(h, max = 16) {
+  let i = Math.max(0, h.length - max);
+  while (i > 0 && typeof h[i].content !== 'string') i--;
+  return h.slice(i);
 }
 
 function describe(t) {
